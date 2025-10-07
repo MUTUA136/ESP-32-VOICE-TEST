@@ -1,0 +1,121 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Audio Test Harness</title>
+  <style>
+    body { font-family: system-ui, Arial; padding: 20px; max-width:700px; }
+    button { padding:10px 14px; margin-right:8px; }
+    .log { white-space:pre-wrap; background:#f6f7fb; padding:10px; margin-top:12px; border-radius:6px; }
+  </style>
+</head>
+<body>
+  <h1>Audio Test Harness</h1>
+  <p>Record a short audio clip (max 6s) and upload it to the test server for STT → Intent parsing.</p>
+
+  <div>
+    <label>Server URL:
+      <input id="serverUrl" style="width:360px" value="http://localhost:3000/upload_audio" />
+    </label>
+  </div>
+
+  <div style="margin-top:12px;">
+    <button id="startBtn">Start Recording</button>
+    <button id="stopBtn" disabled>Stop Recording</button>
+    <button id="playBtn" disabled>Play Last</button>
+  </div>
+
+  <div style="margin-top:12px;">
+    <label>Max recording seconds:
+      <input id="maxSec" type="number" value="6" min="1" max="20" style="width:60px" />
+    </label>
+  </div>
+
+  <div class="log" id="log">Ready — press Start.</div>
+
+<script>
+(async function(){
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn  = document.getElementById('stopBtn');
+  const playBtn  = document.getElementById('playBtn');
+  const logEl = document.getElementById('log');
+  const serverUrlEl = document.getElementById('serverUrl');
+  const maxSecEl = document.getElementById('maxSec');
+
+  let mediaStream, recorder, audioChunks = [], audioBlob, audioUrl;
+
+  function log(s){ logEl.textContent = new Date().toLocaleTimeString() + '  ' + s + '\n' + logEl.textContent; }
+
+  startBtn.onclick = async () => {
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        alert("Browser doesn't support getUserMedia");
+        return;
+      }
+      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = 'audio/webm'; // widely supported; backend accepts many types
+      recorder = new MediaRecorder(mediaStream, {mimeType});
+      audioChunks = [];
+      recorder.ondataavailable = e => audioChunks.push(e.data);
+      recorder.onstop = async () => {
+        audioBlob = new Blob(audioChunks, { type: mimeType });
+        audioUrl = URL.createObjectURL(audioBlob);
+        playBtn.disabled = false;
+        log(`Recorded ${Math.round(audioBlob.size/1024)} KB, type=${mimeType}`);
+        await uploadAudio(audioBlob);
+        // release mic
+        mediaStream.getTracks().forEach(t=>t.stop());
+      };
+      recorder.start();
+      startBtn.disabled = true;
+      stopBtn.disabled = false;
+      playBtn.disabled = true;
+      log('Recording started...');
+      // auto-stop after max seconds
+      const maxSec = Number(maxSecEl.value) || 6;
+      setTimeout(()=>{ if (recorder && recorder.state === 'recording') recorder.stop(); }, maxSec*1000);
+    } catch (err) {
+      console.error(err);
+      alert('Could not start microphone: ' + err.message);
+    }
+  };
+
+  stopBtn.onclick = () => {
+    if (recorder && recorder.state === 'recording') {
+      recorder.stop();
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+      log('Recording stopped by user.');
+    }
+  };
+
+  playBtn.onclick = () => {
+    if (!audioUrl) return;
+    const a = new Audio(audioUrl);
+    a.play();
+  };
+
+  async function uploadAudio(blob) {
+    const serverUrl = serverUrlEl.value;
+    log('Uploading to ' + serverUrl + '...');
+    try {
+      const fd = new FormData();
+      fd.append('audio', blob, 'sample.webm');
+      // add metadata fields if you want, e.g., test_id
+      const resp = await fetch(serverUrl, { method: 'POST', body: fd });
+      if (!resp.ok) {
+        const t = await resp.text();
+        log('Server error: ' + resp.status + ' ' + t);
+        return;
+      }
+      const json = await resp.json();
+      log('Server response:\n' + JSON.stringify(json, null, 2));
+    } catch (err) {
+      console.error(err);
+      log('Upload failed: ' + err.message);
+    }
+  }
+})();
+</script>
+</body>
+</html>
